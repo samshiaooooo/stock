@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <title>投資組合 - Google 同步版</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.0.0"></script>
+    <style>
+        :root { --bg-color: #f2f2f7; --card-bg: #ffffff; --primary: #007aff; --up: #ff3b30; --down: #34c759; --text: #1c1c1e; --radius: 12px; }
+        * { -webkit-tap-highlight-color: transparent; box-sizing: border-box; }
+        body { font-family: -apple-system, sans-serif; background: var(--bg-color); color: var(--text); padding: 15px; padding-top: env(safe-area-inset-top); }
+        .container { max-width: 600px; margin: auto; }
+        .dashboard-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 20px; }
+        .stat-card { background: var(--card-bg); padding: 15px; border-radius: var(--radius); box-shadow: 0 2px 8px rgba(0,0,0,0.05); border-top: 4px solid #ccc; }
+        .full-card { grid-column: span 2; border-top-color: var(--primary); }
+        .stat-label { font-size: 0.75rem; color: #8e8e93; font-weight: 600; }
+        .stat-value { font-size: 1.4rem; font-weight: 700; margin-top: 5px; }
+        .chart-box { background: var(--card-bg); padding: 15px; border-radius: var(--radius); box-shadow: 0 2px 8px rgba(0,0,0,0.05); margin-bottom: 15px; }
+        .square-chart { height: 300px; } .line-chart-box { height: 250px; }
+        .editor-box { background: var(--card-bg); padding: 15px; border-radius: var(--radius); margin-bottom: 20px; }
+        .input-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+        input { padding: 12px; border: 1px solid #d1d1d6; border-radius: 8px; font-size: 16px; width: 100%; background: #fbfbfd; }
+        .btn { padding: 14px; border-radius: 10px; cursor: pointer; font-weight: 600; border: none; font-size: 15px; width: 100%; margin-top: 8px; }
+        .btn-add { background: var(--primary); color: white; }
+        .btn-update-price { background: #34c759; color: white; }
+        .btn-record { background: #5856d6; color: white; }
+        .table-container { background: var(--card-bg); border-radius: var(--radius); overflow-x: auto; }
+        table { width: 100%; border-collapse: collapse; font-size: 13px; }
+        th, td { padding: 12px 8px; border-bottom: 0.5px solid #d1d1d6; text-align: left; }
+        .up { color: var(--up) !important; font-weight: bold; }
+        .down { color: var(--down) !important; font-weight: bold; }
+        .action-group { display: flex; gap: 6px; }
+        .btn-action { padding: 8px 10px; border-radius: 6px; font-size: 11px; border: none; font-weight: 600; background: #f2f2f7; color: var(--primary); }
+    </style>
+</head>
+<body>
+<div class="container">
+    <div class="dashboard-grid">
+        <div class="stat-card full-card"><div class="stat-label">總資產市值</div><div class="stat-value" id="total-val">$0.00</div></div>
+        <div class="stat-card" id="profit-card"><div class="stat-label">總帳面損益</div><div class="stat-value" id="total-profit">$0.00</div></div>
+        <div class="stat-card"><div class="stat-label">更新時間</div><div class="stat-value" id="update-time" style="font-size: 0.85rem; color: #8e8e93;">未紀錄</div></div>
+    </div>
+    
+    <div class="chart-box line-chart-box"><canvas id="lineChart"></canvas></div>
+    <div class="chart-box square-chart"><canvas id="barChart"></canvas></div>
+
+    <div class="editor-box">
+        <div class="input-row">
+            <input type="text" id="in-symbol" placeholder="代碼 (例: 2330)" onfocus="autoPrefix(this)">
+            <input type="number" id="in-shares" placeholder="股數">
+        </div>
+        <div class="input-row">
+            <input type="number" id="in-cost" step="0.01" placeholder="成本">
+            <input type="number" id="in-price" step="0.01" placeholder="現價">
+        </div>
+        <button class="btn btn-add" onclick="saveStock()">儲存 / 更新標的</button>
+        <button class="btn btn-update-price" id="btn-update" onclick="fetchFromGoogle()">一鍵同步 Google 報價</button>
+        <button class="btn btn-record" onclick="recordHistory()">紀錄今日市值趨勢</button>
+    </div>
+
+    <div class="table-container">
+        <table>
+            <thead><tr><th>標的</th><th>成本/現價</th><th>損益</th><th>操作</th></tr></thead>
+            <tbody id="table-body"></tbody>
+        </table>
+    </div>
+</div>
+
+<script>
+    // 已填入您的 Google Apps Script 部署網址
+    const GOOGLE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwDE0AB16W8jgqmtOS8mJn_Z4ns-8M4HPtO62tybQA2JQIlW41lLBwVL3YRaI4nkUC3/exec';
+
+    Chart.register(ChartDataLabels);
+    let portfolio = JSON.parse(localStorage.getItem('gs_v1_portfolio')) || [];
+    let historyData = JSON.parse(localStorage.getItem('gs_v1_history')) || [];
+    let lastUpdate = localStorage.getItem('gs_v1_update') || "尚未紀錄";
+    let barChart, lineChart;
+
+    const fmt = (val) => new Intl.NumberFormat('zh-TW', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(val);
+
+    // 新增：自動補上前綴的函數
+    function autoPrefix(input) {
+        if (!input.value.startsWith('TPE:')) {
+            input.value = 'TPE:' + input.value;
+        }
+    }
+
+    async function fetchFromGoogle() {
+        const btn = document.getElementById('btn-update');
+        btn.disabled = true;
+        btn.innerText = "連線 Google 中...";
+
+        try {
+            const response = await fetch(GOOGLE_SCRIPT_URL);
+            const latestPrices = await response.json(); 
+
+            let count = 0;
+            portfolio.forEach(item => {
+                let sym = item.symbol.toUpperCase().trim();
+                // 智慧匹配
+                let price = latestPrices[sym];
+
+                if (price !== undefined) {
+                    item.price = parseFloat(price);
+                    count++;
+                }
+            });
+
+            const now = new Date();
+            lastUpdate = `${now.getHours()}:${now.getMinutes().toString().padStart(2,'0')} (Google 同步)`;
+            localStorage.setItem('gs_v1_update', lastUpdate);
+            
+            refreshUI();
+            alert(`同步完成！成功從您的雲端試算表更新 ${count} 檔價格。`);
+        } catch (e) {
+            console.error(e);
+            alert("同步失敗，請確認 Google 部署權限是否設為「所有人 (Anyone)」。");
+        } finally {
+            btn.disabled = false;
+            btn.innerText = "一鍵同步 Google 報價";
+        }
+    }
+
+    function saveStock() {
+        let symbol = document.getElementById('in-symbol').value.toUpperCase().trim();
+        // 如果使用者沒輸入 TPE: 則自動補上
+        if (symbol && !symbol.startsWith('TPE:')) {
+            symbol = 'TPE:' + symbol;
+        }
+
+        const shares = parseFloat(document.getElementById('in-shares').value);
+        const cost = parseFloat(document.getElementById('in-cost').value);
+        const price = parseFloat(document.getElementById('in-price').value);
+
+        if (!symbol || symbol === 'TPE:' || isNaN(shares)) return alert("請輸入完整資料");
+
+        const idx = portfolio.findIndex(s => s.symbol === symbol);
+        idx > -1 ? portfolio[idx] = { symbol, shares, cost, price } : portfolio.push({ symbol, shares, cost, price });
+        
+        clearInputs(); refreshUI();
+    }
+
+    function editStock(sym) {
+        const s = portfolio.find(x => x.symbol === sym);
+        if(s) {
+            document.getElementById('in-symbol').value = s.symbol;
+            document.getElementById('in-shares').value = s.shares;
+            document.getElementById('in-cost').value = s.cost;
+            document.getElementById('in-price').value = s.price;
+            window.scrollTo({ top: document.querySelector('.editor-box').offsetTop - 20, behavior: 'smooth' });
+        }
+    }
+
+    function deleteStock(sym) { if(confirm(`確定刪除 ${sym}？`)) { portfolio = portfolio.filter(s => s.symbol !== sym); refreshUI(); } }
+
+    function refreshUI() {
+        localStorage.setItem('gs_v1_portfolio', JSON.stringify(portfolio));
+        const body = document.getElementById('table-body');
+        body.innerHTML = '';
+        let totalVal = 0, totalProfit = 0;
+        portfolio.forEach((s) => {
+            const mkt = s.price * s.shares;
+            const pft = (s.price - s.cost) * s.shares;
+            const roi = ((s.price - s.cost) / (s.cost || 1) * 100).toFixed(1);
+            totalVal += mkt; totalProfit += pft;
+            body.innerHTML += `<tr>
+                <td><span style="background:#e5f1ff;color:#007aff;padding:2px 6px;border-radius:4px;font-weight:bold">${s.symbol}</span><br><small>${s.shares.toLocaleString()}股</small></td>
+                <td>${fmt(s.cost)}<br><small style="color:#8e8e93">${fmt(s.price)}</small></td>
+                <td class="${pft >= 0 ? 'up' : 'down'}">${fmt(pft)}<br>${roi}%</td>
+                <td><div class="action-group"><button class="btn-action" onclick="editStock('${s.symbol}')">改</button><button class="btn-action" style="color:#ff3b30" onclick="deleteStock('${s.symbol}')">刪</button></div></td>
+            </tr>`;
+        });
+        document.getElementById('total-val').innerText = `$${fmt(totalVal)}`;
+        const pftEl = document.getElementById('total-profit');
+        pftEl.innerText = `$${fmt(totalProfit)}`;
+        pftEl.className = `stat-value ${totalProfit >= 0 ? 'up' : 'down'}`;
+        document.getElementById('profit-card').style.borderTopColor = totalProfit >= 0 ? 'var(--up)' : 'var(--down)';
+        document.getElementById('update-time').innerText = lastUpdate;
+        updateCharts(totalVal);
+    }
+
+    function recordHistory() {
+        let totalVal = portfolio.reduce((sum, s) => sum + (s.price * s.shares), 0);
+        const now = new Date();
+        const dateKey = `${now.getFullYear()}/${now.getMonth()+1}/${now.getDate()}`;
+        const timeStr = `${dateKey} ${now.getHours()}:${now.getMinutes().toString().padStart(2,'0')}`;
+        const existingIdx = historyData.findIndex(h => h.dateKey === dateKey);
+        if (existingIdx > -1) { historyData[existingIdx].value = totalVal; } else { historyData.push({ dateKey, value: totalVal }); }
+        localStorage.setItem('gs_v1_history', JSON.stringify(historyData));
+        refreshUI(); alert("歷史市值紀錄成功！");
+    }
+
+    function clearInputs() { 
+        ['in-symbol', 'in-shares', 'in-cost', 'in-price'].forEach(id => document.getElementById(id).value = ''); 
+    }
+    
+    function updateCharts(totalVal) {
+        const barCtx = document.getElementById('barChart').getContext('2d');
+        if (barChart) barChart.destroy();
+        barChart = new Chart(barCtx, { type: 'bar', data: { labels: portfolio.map(s => s.symbol), datasets: [{ data: portfolio.map(s => totalVal > 0 ? ((s.price * s.shares / totalVal) * 100).toFixed(1) : 0), backgroundColor: '#007aff', borderRadius: 4 }] }, options: { maintainAspectRatio: false, plugins: { legend: {display: false}, datalabels: {anchor:'end', align:'top', formatter: v=>v+'%', font:{size:10, weight:'bold'}} }, scales: { y:{display:false}, x:{grid:{display:false}} } } });
+        const lineCtx = document.getElementById('lineChart').getContext('2d');
+        if (lineChart) lineChart.destroy();
+        lineChart = new Chart(lineCtx, { type: 'line', data: { labels: historyData.map(h => h.dateKey), datasets: [{ data: historyData.map(h => h.value), borderColor: '#5856d6', backgroundColor: 'rgba(88, 86, 214, 0.1)', tension: 0.3, fill: true, pointRadius: 4 }] }, options: { maintainAspectRatio: false, plugins: { legend: {display: false}, datalabels: {display: false} }, scales: { x:{grid:{display:false}}, y:{ticks:{font:{size:9}}} } } });
+    }
+    refreshUI();
+</script>
+</body>
+</html>
